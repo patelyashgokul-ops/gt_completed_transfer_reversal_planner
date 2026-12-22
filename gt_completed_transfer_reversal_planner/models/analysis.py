@@ -115,7 +115,7 @@ class Analysis:
         try:
             if warning:
                 raise Uncertain(warning)
-            if self.product.tracking != 'none' and not self.lot:
+            if self.product.tracking and not self.lot:
                 raise Uncertain("Missing lot or serial.")
             if self.product.tracking == 'serial' and (qty != 1 or self.serials[self.lot.id] != 1):
                 raise Uncertain("Duplicate or non-unit serial.")

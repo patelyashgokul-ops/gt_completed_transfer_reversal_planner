@@ -18,7 +18,7 @@ class PlannerCase(TransactionCase):
         cls.vendor = cls.env.ref('stock.stock_location_suppliers')
         cls.customer = cls.env.ref('stock.stock_location_customers')
         cls.product, cls.batch, cls.serial = cls.env['product.product'].create([
-            dict(name='Reversal ' + tracking, tracking=tracking, is_storable=True)
+            dict(name='Reversal ' + tracking, tracking=tracking if tracking != 'none' else False, is_storable=True)
             for tracking in ('none', 'lot', 'serial')])
         cls.lot, cls.sn = cls.env['stock.lot'].create([
             dict(name=p.name, product_id=p.id, company_id=cls.env.company.id)
