@@ -96,6 +96,8 @@
                             <field name="uom_id"/>
                                     <field name="related_move_ids" widget="many2many_tags" string="Explicit links"/>
                                     <field name="possible_move_ids" widget="many2many_tags" string="Possible impact only"/>
+                                    <button name="action_related_transfers" type="object" string="Transfers"
+                                            invisible="not related_move_ids and not possible_move_ids"/>
                                 </list>
                             </field>
                         </page>

@@ -6,8 +6,9 @@ class PlannerCase(TransactionCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.manager = new_test_user(cls.env, login='planner.manager', groups='stock.group_stock_manager')
-        cls.reader = new_test_user(cls.env, login='planner.reader', groups='stock.group_stock_user')
+        quiet = dict(no_reset_password=True, mail_create_nosubscribe=True)
+        cls.manager = new_test_user(cls.env, login='planner.manager', groups='stock.group_stock_manager', context=quiet)
+        cls.reader = new_test_user(cls.env, login='planner.reader', groups='stock.group_stock_user', context=quiet)
         cls.Plan = cls.env['gt.transfer.reversal.plan'].with_user(cls.manager)
         cls.other = cls.env['res.company'].create({'name': 'Other logistics'})
         wh = cls.env['stock.warehouse']

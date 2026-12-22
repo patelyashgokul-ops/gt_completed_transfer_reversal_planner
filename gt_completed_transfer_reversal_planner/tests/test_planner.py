@@ -130,6 +130,8 @@ class TestPlanner(PlannerCase):
         row = self.plan().line_ids
         self.assertFalse(row.related_move_ids)
         self.assertEqual(row.possible_move_ids.ids, sale.move_ids.ids)
+        action = row.with_user(self.reader).action_related_transfers()
+        self.assertEqual(self.env['stock.picking'].with_user(self.reader).search(action['domain']).ids, sale.ids)
         self.assertEqual((row.candidate_qty, row.review_qty, row.linked_downstream_qty), (8, 2, 0))
 
     def test_24_pending_link(self):
@@ -304,3 +306,27 @@ class TestPlanner(PlannerCase):
         steps = self.plan().step_ids
         self.assertEqual(steps.mapped('proposed_qty'), [5, 3, 3, 2, 2, 2])
         self.assertEqual([s.prerequisite_id.sequence for s in steps], [0, 0, 2, 0, 4, 5])
+
+    def test_45_duplicate_investigations(self):
+        one, two = self.plan(), self.plan()
+        self.assertNotEqual(one.id, two.id)
+        self.assertEqual(one.line_ids.candidate_qty, two.line_ids.candidate_qty)
+
+    def test_46_partial_customer_return(self):
+        sale = self.downstream(4)
+        self.returned(1, sale)
+        row = self.plan().line_ids
+        self.assertEqual((row.candidate_qty, row.review_qty), (7, 3))
+
+    def test_47_archived_user(self):
+        plan = self.plan()
+        with self.assertRaises(AccessError):
+            plan.with_user(self.reader).action_archive_plan()
+        plan.action_archive_plan()
+        self.assertEqual(plan.state, 'archived')
+
+    def test_48_cancelled_link(self):
+        self.downstream(done=False).action_cancel()
+        row = self.plan().line_ids
+        self.assertEqual(row.candidate_qty, 10)
+        self.assertFalse(row.related_move_ids)

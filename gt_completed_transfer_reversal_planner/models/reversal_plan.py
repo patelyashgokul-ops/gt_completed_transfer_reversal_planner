@@ -163,6 +163,20 @@ class Line(models.Model):
     related_move_ids = fields.Many2many('stock.move', check_company=True)
     possible_move_ids = fields.Many2many('stock.move', 'gt_possible_move_rel', check_company=True)
 
+    def action_related_transfers(self):
+        self.ensure_one()
+        self.check_access('read')
+        moves = self.env['stock.move'].search([
+            ('id', 'in', (self.related_move_ids | self.possible_move_ids).ids),
+            ('company_id', '=', self.company_id.id)])
+        transfers = self.env['stock.picking'].search([
+            ('id', 'in', moves.picking_id.ids), ('company_id', '=', self.company_id.id)])
+        if not transfers:
+            raise UserError(self.env._("No accessible transfer for this evidence."))
+        return dict(type='ir.actions.act_window', name=self.env._("Linked and possible transfers"),
+                    res_model='stock.picking', views=[(False, 'list'), (False, 'form')],
+                    domain=[('id', 'in', transfers.ids)])
+
 
 class Step(models.Model):
     _name = 'gt.transfer.reversal.step'

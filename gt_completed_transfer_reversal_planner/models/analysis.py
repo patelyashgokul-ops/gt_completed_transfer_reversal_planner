@@ -70,6 +70,11 @@ class Analysis:
 
     def run(self):
         moves = self.picking.move_ids.filtered(lambda m: m.state == 'done')
+        self.env['stock.move'].flush_model(['picking_id', 'state'])
+        self.env.cr.execute("SELECT count(*) FROM stock_move WHERE picking_id = %s AND state = 'done'",
+                            [self.picking.id])
+        if self.env.cr.fetchone()[0] != len(moves):
+            raise UserError(self.env._("Incomplete analysis. Check access to completed movements."))
         origins = moves.move_line_ids.filtered(lambda line: line.quantity > 0).sorted('id')
         if not origins:
             raise UserError(self.env._("No completed quantities to analyze."))
@@ -165,6 +170,8 @@ class Analysis:
         if move.state != 'done':
             demand = move.uom_id._compute_quantity(move.product_uom_qty, self.unit)
             assigned = sum(self._qty(d) for d in details)
+            if not max(demand, assigned):
+                raise Uncertain("Pending movement has no confirmed quantity.")
             if self.lot and self.unit.compare(assigned, demand) < 0:
                 raise Uncertain("Pending movement has unassigned lots.")
             if not self.lot:
@@ -205,6 +212,8 @@ class Analysis:
             raise Uncertain("Cycle or repeated movement. Verify the chain.")
         self.visited.add(move.id)
         src, dest = line.location_id, line.location_dest_id
+        if any(loc.usage == 'internal' and loc.company_id != self.company for loc in (src, dest)):
+            raise Uncertain("Verify ownership of shared or intercompany locations.")
         if (not self.product.is_storable or line.owner_id or line.package_id or line.result_package_id
                 or not move.picking_id or src == dest or (src.usage, dest.usage) not in
                 {('supplier', 'internal'), ('internal', 'internal'), ('internal', 'customer')}):
@@ -216,6 +225,8 @@ class Analysis:
         links = (move.move_dest_ids | move.returned_move_ids).filtered(
             lambda m: m.state != 'cancel').sorted('id')
         self.related.update(links.ids)
+        if any(child.id in self.visited for child in links):
+            raise Uncertain("Cycle or repeated movement in linked operations.")
         returned = pending = 0
         downstream = []
         for child in links:
@@ -248,8 +259,6 @@ class Analysis:
         local = remaining
         branches = []
         for child in downstream:
-            if child.id in self.visited:
-                raise Uncertain("Cycle in movement links.")
             if child.origin_returned_move_id or child.move_orig_ids != move:
                 raise Uncertain("Merged or conflicting origins. Verify allocation.")
             for detail, amount in self._matching(child, line, False):
