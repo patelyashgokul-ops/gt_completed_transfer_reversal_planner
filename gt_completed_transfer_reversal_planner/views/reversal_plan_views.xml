@@ -1,0 +1,129 @@
+<odoo>
+    <record id="plan_list" model="ir.ui.view">
+        <field name="name">gt.reversal.list</field>
+        <field name="model">gt.transfer.reversal.plan</field>
+        <field name="arch" type="xml">
+            <list create="0" edit="0" delete="0" decoration-muted="state == 'archived'">
+                <field name="name"/>
+                <field name="picking_id"/>
+                <field name="requested_by_id"/>
+                <field name="company_id" groups="base.group_multi_company"/>
+                <field name="analyzed_at"/>
+                <field name="analysis_revision"/>
+                <field name="analysis_status" widget="badge" decoration-success="analysis_status == 'candidate'"
+                       decoration-warning="analysis_status in ('manual_review','partial')" decoration-danger="analysis_status == 'blocked'"/>
+                <field name="state"/>
+            </list>
+        </field>
+    </record>
+    <record id="plan_search" model="ir.ui.view">
+        <field name="name">gt.reversal.search</field>
+        <field name="model">gt.transfer.reversal.plan</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="name"/>
+                <field name="picking_id"/>
+                <field name="company_id"/>
+                <field name="create_uid"/>
+                <field name="analysis_status"/>
+                <filter name="review" string="Needs review" domain="[('has_manual_review','=',True)]"/>
+                <filter name="blocked" string="Has blockers" domain="[('has_blockers','=',True)]"/>
+                <separator/>
+                <filter name="date" string="Analysis date" date="analyzed_at"/>
+                <separator/>
+                <filter name="archived" string="Archived" domain="[('state','=','archived')]"/>
+            </search>
+        </field>
+    </record>
+    <record id="plan_form" model="ir.ui.view">
+        <field name="name">gt.reversal.form</field>
+        <field name="model">gt.transfer.reversal.plan</field>
+        <field name="arch" type="xml">
+            <form duplicate="0" delete="0">
+                <header>
+                    <button name="action_refresh" string="Refresh Analysis" type="object" class="btn-primary"
+                            groups="stock.group_stock_manager" invisible="state != 'analyzed'"/>
+                    <button name="action_archive_plan" string="Archive" type="object"
+                            groups="stock.group_stock_manager" invisible="state != 'analyzed'"/>
+                    <field name="state" widget="statusbar"/>
+                </header>
+                <sheet>
+                    <h1 invisible="not id"><field name="name"/></h1>
+                    <div class="alert alert-info" role="alert" invisible="id">Enter a correction reason and save to analyze. No stock will move.</div>
+                    <group>
+                        <group>
+                            <field name="picking_id" string="Original transfer" readonly="id" domain="[('state','=','done')]" options="{'no_create':True}"/>
+                            <field name="reason" string="Correction reason" readonly="id"/>
+                            <field name="company_id" invisible="not id"/>
+                        </group>
+                        <group invisible="not id">
+                            <field name="requested_by_id"/>
+                            <field name="analyzed_at"/>
+                            <field name="analysis_revision"/>
+                            <field name="analysis_status" widget="badge"/>
+                        </group>
+                    </group>
+                    <div class="alert alert-warning" role="alert" invisible="not id"><field name="analysis_summary"/></div>
+                    <notebook invisible="not id">
+                        <page string="Quantity analysis">
+                            <field name="line_ids">
+                                <list create="0" edit="0" delete="0" decoration-warning="review_qty > 0">
+                                    <field name="product_id"/>
+                                    <field name="lot_id" string="Lot / Serial"/>
+                                    <field name="uom_id"/>
+                                    <field name="completed_qty" string="Done"/>
+                                    <field name="previously_returned_qty" string="Returned"/>
+                                    <field name="pending_return_qty" string="Pending"/>
+                                    <field name="remaining_return_qty" string="Remaining" optional="hide"/>
+                                    <field name="available_qty_snapshot" string="Free" optional="show"/>
+                                    <field name="reserved_qty_snapshot" string="Reserved" optional="hide"/>
+                                    <field name="candidate_qty" string="Candidate"/>
+                                    <field name="blocked_qty" string="Blocked"/>
+                                    <field name="review_qty" string="Review"/>
+                                    <field name="explanation"/>
+                                </list>
+                            </field>
+                        </page>
+                        <page string="Movement dependencies">
+                            <field name="line_ids">
+                                <list create="0" edit="0" delete="0">
+                                    <field name="source_move_id"/>
+                            <field name="product_id"/>
+                            <field name="lot_id"/>
+                            <field name="owner_id"/>
+                            <field name="linked_downstream_qty"/>
+                            <field name="uom_id"/>
+                                    <field name="related_move_ids" widget="many2many_tags" string="Explicit links"/>
+                                    <field name="possible_move_ids" widget="many2many_tags" string="Possible impact only"/>
+                                </list>
+                            </field>
+                        </page>
+                        <page string="Reversal steps">
+                            <field name="step_ids">
+                                <list create="0" edit="0" delete="0" decoration-muted="step_status == 'conditional'">
+                                    <field name="sequence"/>
+                            <field name="related_picking_id"/>
+                            <field name="product_id"/>
+                            <field name="lot_id"/>
+                            <field name="proposed_qty"/>
+                            <field name="uom_id"/>
+                            <field name="source_location_id"/>
+                            <field name="destination_location_id"/>
+                            <field name="prerequisite_id"/>
+                                    <field name="step_status" widget="badge" decoration-success="step_status == 'candidate'"
+                                           decoration-warning="step_status == 'manual_review'" decoration-danger="step_status == 'blocked'"/>
+                                    <field name="instruction"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+    <record id="action_plans" model="ir.actions.act_window">
+        <field name="name">Reversal Plans</field>
+        <field name="res_model">gt.transfer.reversal.plan</field>
+        <field name="view_mode">list,form</field>
+    </record>
+</odoo>

@@ -1,0 +1,4 @@
+<odoo>
+    <menuitem id="menu_reversal" name="Reversal Plans" parent="stock.menu_stock_transfers"
+              action="action_plans" sequence="90" groups="stock.group_stock_user"/>
+</odoo>
