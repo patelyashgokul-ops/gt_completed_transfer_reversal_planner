@@ -10,8 +10,7 @@
     'currency': 'USD',
     'depends': ['stock'],
     'data': [
-        'security/reversal_security.xml',
-        'security/ir.model.access.csv',
+        'security/ir.access.csv',
         'views/reversal_plan_views.xml',
         'views/stock_picking_views.xml',
         'views/reversal_menus.xml',

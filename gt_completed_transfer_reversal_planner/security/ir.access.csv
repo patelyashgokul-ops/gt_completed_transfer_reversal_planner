@@ -1,0 +1,10 @@
+id,name,model_id,group_id/id,operation,domain
+read_0,Read gt.transfer.reversal.plan,gt.transfer.reversal.plan,stock.group_stock_user,r,
+manage_0,Manage gt.transfer.reversal.plan,gt.transfer.reversal.plan,stock.group_stock_manager,cru,
+company_0,Company gt.transfer.reversal.plan,gt.transfer.reversal.plan,,crud,"[('company_id', 'in', company_ids)]"
+read_1,Read gt.transfer.reversal.plan.line,gt.transfer.reversal.plan.line,stock.group_stock_user,r,
+manage_1,Manage gt.transfer.reversal.plan.line,gt.transfer.reversal.plan.line,stock.group_stock_manager,crd,
+company_1,Company gt.transfer.reversal.plan.line,gt.transfer.reversal.plan.line,,crud,"[('company_id', 'in', company_ids)]"
+read_2,Read gt.transfer.reversal.step,gt.transfer.reversal.step,stock.group_stock_user,r,
+manage_2,Manage gt.transfer.reversal.step,gt.transfer.reversal.step,stock.group_stock_manager,crd,
+company_2,Company gt.transfer.reversal.step,gt.transfer.reversal.step,,crud,"[('company_id', 'in', company_ids)]"
