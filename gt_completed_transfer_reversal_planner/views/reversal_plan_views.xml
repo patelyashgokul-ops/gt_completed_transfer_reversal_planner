@@ -8,7 +8,7 @@
                 <field name="picking_id"/>
                 <field name="requested_by_id"/>
                 <field name="company_id" groups="base.group_multi_company"/>
-                <field name="analyzed_at"/>
+                <field name="analyzed_at" string="Last analysis"/>
                 <field name="analysis_revision"/>
                 <field name="analysis_status" widget="badge" decoration-success="analysis_status == 'candidate'"
                        decoration-warning="analysis_status in ('manual_review','partial')" decoration-danger="analysis_status == 'blocked'"/>
@@ -58,7 +58,7 @@
                         </group>
                         <group invisible="not id">
                             <field name="requested_by_id"/>
-                            <field name="analyzed_at"/>
+                            <field name="analyzed_at" string="Last analysis"/>
                             <field name="analysis_revision"/>
                             <field name="analysis_status" widget="badge"/>
                         </group>
@@ -73,9 +73,10 @@
                                     <field name="uom_id"/>
                                     <field name="completed_qty" string="Done"/>
                                     <field name="previously_returned_qty" string="Returned"/>
+                                    <field name="physical_remaining_qty" string="Remaining"/>
                                     <field name="pending_return_qty" string="Pending"/>
-                                    <field name="remaining_return_qty" string="Remaining" optional="hide"/>
-                                    <field name="available_qty_snapshot" string="Free" optional="show"/>
+                                    <field name="remaining_return_qty" string="Eligible"/>
+                                    <field name="available_qty_snapshot" string="Free" optional="hide"/>
                                     <field name="reserved_qty_snapshot" string="Reserved" optional="hide"/>
                                     <field name="candidate_qty" string="Candidate"/>
                                     <field name="blocked_qty" string="Blocked"/>

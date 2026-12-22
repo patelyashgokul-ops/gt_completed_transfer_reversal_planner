@@ -94,12 +94,20 @@ class Plan(models.Model):
         self.step_ids._discard()
         self.line_ids._discard()
         self.line_ids._generate([dict(line, plan_id=self.id) for line in lines])
+        # Batch independent steps at each prerequisite depth.
         created = {}
+        levels = {}
+        batches = {}
         for seq, step in enumerate(steps, 1):
             parent = step.pop('requires', None)
-            created[seq] = self.step_ids._generate([dict(
-                step, plan_id=self.id, sequence=seq,
-                prerequisite_id=created[parent].id if parent else False)])
+            level = levels[seq] = levels[parent] + 1 if parent else 0
+            batches.setdefault(level, []).append((seq, parent, step))
+        for batch in batches.values():
+            records = self.step_ids._generate([
+                dict(step, plan_id=self.id, sequence=seq,
+                     prerequisite_id=created[parent] if parent else False)
+                for seq, parent, step in batch])
+            created.update((item[0], record.id) for item, record in zip(batch, records))
         super().write(dict(
             name=f'{self.picking_id.name} / #{self.id}', state='analyzed',
             analyzed_at=fields.Datetime.now(), analysis_revision=self.analysis_revision + 1,
@@ -151,7 +159,14 @@ class Line(models.Model):
     completed_qty = fields.Float(digits='Product Unit')
     previously_returned_qty = fields.Float(digits='Product Unit')
     pending_return_qty = fields.Float(digits='Product Unit')
-    remaining_return_qty = fields.Float(digits='Product Unit')
+    physical_remaining_qty = fields.Float(compute='_compute_remaining', digits='Product Unit')
+    remaining_return_qty = fields.Float(string='Uncommitted', digits='Product Unit')
+
+    @api.depends('completed_qty', 'previously_returned_qty')
+    def _compute_remaining(self):
+        for line in self:
+            line.physical_remaining_qty = max(0, line.completed_qty - line.previously_returned_qty)
+
     linked_downstream_qty = fields.Float(digits='Product Unit')
     candidate_qty = fields.Float(digits='Product Unit')
     blocked_qty = fields.Float(digits='Product Unit')

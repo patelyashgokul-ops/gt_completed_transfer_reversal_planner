@@ -10,7 +10,7 @@ class Uncertain(Exception):
 
 
 class Analysis:
-    MAX_NODES = 250
+    MAX_NODES = 1600
     MAX_DEPTH = 12
 
     def __init__(self, picking):
@@ -20,6 +20,7 @@ class Analysis:
         self.budget = {}
         self.snapshots = {}
         self.steps = []
+        self.evidence = {}
 
     @staticmethod
     def status(rows):
@@ -75,6 +76,8 @@ class Analysis:
                             [self.picking.id])
         if self.env.cr.fetchone()[0] != len(moves):
             raise UserError(self.env._("Incomplete analysis. Check access to completed movements."))
+        if len(moves) > self.MAX_NODES or len(moves.move_line_ids) > self.MAX_NODES * 2:
+            raise UserError(self.env._("Incomplete analysis. Too many original movements or details."))
         origins = moves.move_line_ids.filtered(lambda line: line.quantity > 0).sorted('id')
         if not origins:
             raise UserError(self.env._("No completed quantities to analyze."))
@@ -88,7 +91,7 @@ class Analysis:
         self.keys = Counter(self._key(line) for line in origins)
         self.serials = Counter(line.lot_id.id for line in origins if line.product_id.tracking == 'serial')
         rows = [self._origin(line, warning) for line in origins]
-        summary = ("Snapshot only. Plans do not reserve stock. Recheck quantities and physical "
+        summary = ("Historical snapshot. Plans may overlap and never reserve stock. Recheck quantities and physical "
                    "custody before using standard returns. Untracked or shared lots may be "
                    "commingled. Missing links cannot establish provenance. Review valuation "
                    "and billing separately.")
@@ -99,13 +102,18 @@ class Analysis:
         return line.move_id.id, line.lot_id.id, line.owner_id.id, line.location_dest_id.id
 
     def _qty(self, line):
-        return line.uom_id._compute_quantity(line.quantity, self.unit, rounding_method='HALF-UP')
+        raw = line.uom_id._compute_quantity(line.quantity, self.unit, round=False)
+        qty = self.unit.round(raw, rounding_method='HALF-UP')
+        if raw < 0 or abs(raw - qty) > 1e-8:
+            raise UserError(self.env._("Cannot reconcile a movement at the product unit precision."))
+        return qty
 
     def _origin(self, line, warning):
         self.product = line.product_id
         self.unit = self.product.uom_id
         self.lot = line.lot_id
         self.visited = set()
+        self.exchange = False
         self.related = set()
         self.possible = set()
         self.notes = []
@@ -143,6 +151,8 @@ class Analysis:
             reason = str(exc) if isinstance(exc, Uncertain) else 'Incomplete analysis. Verify stock access.'
             self.notes.clear()
             self.row.update(candidate_qty=0, blocked_qty=0, review_qty=0)
+            self.notes.append(reason)
+            self.row.update(linked_downstream_qty=0)
             self._propose(line, self.row['remaining_return_qty'], 'manual_review', reason, [])
         self.row.update(analysis_status=self.status([self.row]),
                         related_move_ids=[Command.set(sorted(self.related))],
@@ -158,6 +168,8 @@ class Analysis:
                 self.product, loc, lot_id=self.lot, package_id=line.result_package_id,
                 owner_id=line.owner_id, strict=True).filtered(
                     lambda q: q.lot_id == self.lot and q.company_id == self.company)
+            if any(q.quantity < 0 or q.reserved_quantity < 0 or q.reserved_quantity > q.quantity for q in quants):
+                raise Uncertain("Inconsistent stock or reservations. Verify the location balance.")
             free = max(0, self.unit.round(sum(quants.mapped('available_quantity')), rounding_method='DOWN'))
             self.snapshots[key] = free, max(0, sum(quants.mapped('reserved_quantity')))
             self.budget[key] = free
@@ -200,11 +212,42 @@ class Analysis:
                   ('location_id', '=', line.location_dest_id.id), ('lot_id', '=', self.lot.id),
                   ('owner_id', '=', line.owner_id.id), ('move_id', 'not in', sorted(excluded)),
                   ('state', '=', 'done'), ('date', '>=', line.date)]
+        cache_key = tuple((field, op, tuple(value) if isinstance(value, list) else value)
+                          for field, op, value in domain)
+        if cache_key in self.evidence:
+            ids, amount = self.evidence[cache_key]
+            self.possible.update(ids)
+            return amount
         evidence = self.env['stock.move.line'].search(domain, order='id', limit=self.MAX_NODES + 1)
         if len(evidence) > self.MAX_NODES:
             raise Uncertain("Possible movement evidence exceeds the analysis limit.")
         self.possible.update(evidence.move_id.ids)
-        return sum(self._qty(d) for d in evidence)
+        amount = sum(self._qty(d) for d in evidence)
+        self.evidence[cache_key] = evidence.move_id.ids, amount
+        return amount
+
+    def _net_return(self, move, parent, depth=1):
+        """Only explicit return edges alternate direction. Never net pending exchanges."""
+        if depth > self.MAX_DEPTH or move.id in self.visited:
+            raise Uncertain("Cycle or repeated return. Verify the chain.")
+        self.visited.add(move.id)
+        self.related.add(move.id)
+        matches = self._matching(move, parent, True)
+        amount = sum(q for _, q in matches)
+        children = move.returned_move_ids.filtered(lambda m: m.state != 'cancel').sorted('id')
+        if any(m.state != 'cancel' and not m.origin_returned_move_id for m in move.move_dest_ids):
+            raise Uncertain("Additional dependencies on returned stock. Verify its destination.")
+        if children:
+            self.exchange = True
+            if move.state != 'done' or len(matches) != 1:
+                raise Uncertain("Ambiguous split or pending return chain.")
+            for child in children:
+                if child.state != 'done':
+                    raise Uncertain("Pending exchange. Reconcile the return chain manually.")
+                amount -= self._net_return(child, matches[0][0], depth + 1)
+        if self.unit.compare(amount, 0) < 0:
+            raise Uncertain("Return chain exceeds the preceding quantity.")
+        return max(0, self.unit.round(amount))
 
     def _walk(self, line, qty, path):
         move = line.move_id
@@ -231,10 +274,7 @@ class Analysis:
         downstream = []
         for child in links:
             if child.origin_returned_move_id == move:
-                if child.returned_move_ids.filtered(lambda m: m.state != 'cancel') or child.move_dest_ids.filtered(
-                        lambda m: m.state != 'cancel' and not m.origin_returned_move_id):
-                    raise Uncertain("Return of a return or further return dependency. Reconcile manually.")
-                amount = sum(q for _, q in self._matching(child, line, True))
+                amount = self._net_return(child, line)
                 if child.state == 'done':
                     returned += amount
                 else:
@@ -247,6 +287,8 @@ class Analysis:
         if not path:
             self.row.update(previously_returned_qty=returned, pending_return_qty=pending,
                             remaining_return_qty=remaining)
+        if self.exchange:
+            raise Uncertain("Net returns include an exchange. Verify physical custody before proceeding.")
         if pending:
             self.notes.append("Pending return already committed. Verify its reservation.")
         if not remaining:
@@ -305,6 +347,8 @@ class Analysis:
         return returned, pending
 
     def _propose(self, line, qty, status, message, path):
+        if qty < 0:
+            raise Uncertain('Inconsistent movement quantity.')
         if not qty:
             return
         self.notes.append(message)

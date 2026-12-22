@@ -330,3 +330,117 @@ class TestPlanner(PlannerCase):
         row = self.plan().line_ids
         self.assertEqual(row.candidate_qty, 10)
         self.assertFalse(row.related_move_ids)
+
+    def test_49_exchange_net(self):
+        first = self.returned(4)
+        second = self.returned(2, first)
+        self.assertEqual(self.plan().line_ids.previously_returned_qty, 2)
+        self.returned(1, second)
+        row = self.plan().line_ids
+        self.assertEqual((row.previously_returned_qty, row.review_qty), (3, 7))
+
+    def test_50_multiple_returns(self):
+        self.returned(1)
+        self.returned(2)
+        pending = self.returned(2, done=False)
+        plan = self.plan()
+        row = plan.line_ids
+        self.assertEqual((row.physical_remaining_qty, row.remaining_return_qty, row.candidate_qty), (7, 5, 5))
+        pending.action_cancel()
+        plan.action_refresh()
+        self.assertEqual(plan.line_ids.candidate_qty, 7)
+
+    def test_51_route(self):
+        self.downstream(6, self.c)
+        steps = self.plan().step_ids
+        self.assertEqual(steps.mapped('proposed_qty'), [4, 6, 6])
+        self.assertEqual(steps[2].prerequisite_id, steps[1])
+        self.assertEqual(steps[1].destination_location_id.id, self.b.id)
+
+    def test_52_revocation(self):
+        plan = self.plan()
+        records = (plan, plan.line_ids, plan.step_ids)
+        self.env['ir.access'].create(dict(
+            name='Restricted warehouse', model_id=self.env['ir.model']._get_id('stock.move'),
+            operation='r', domain=str([('id', '!=', self.original.move_ids.id)])))
+        self.env.invalidate_all()
+        for record in records:
+            self.assertFalse(record.search_count([('id', '=', record.id)]))
+            with self.assertRaises(AccessError):
+                record.export_data(['display_name'])
+        with self.assertRaises(AccessError):
+            plan.action_refresh()
+
+    def test_53_lifecycle_integrity(self):
+        self.downstream(2)
+        self.transfer(self.b, self.customer, 2, done=False).action_assign()
+
+        def snapshot():
+            self.env.flush_all()
+            self.env.invalidate_all()
+            data = {'cost': self.product.standard_price}
+            for name, fields in {
+                'stock.picking': ['state'], 'stock.move': ['state', 'quantity'],
+                'stock.move.line': ['quantity', 'lot_id', 'location_id', 'location_dest_id'],
+                'stock.location': ['usage'], 'stock.quant': ['quantity', 'reserved_quantity', 'lot_id'],
+                'product.value': [], 'account.move': [], 'account.move.line': [],
+            }.items():
+                if name in self.env:
+                    data[name] = self.env[name].search_read([], fields + ['write_date'], order='id')
+            return data
+        before = snapshot()
+        plan = self.plan()
+        plan.action_refresh()
+        plan.line_ids.action_related_transfers()
+        plan.action_archive_plan()
+        self.assertEqual(before, snapshot())
+
+    def test_54_switch(self):
+        manager = self.manager.copy(dict(login='both.manager',
+            company_ids=[Command.set((self.env.company | self.other).ids)]))
+        wh = self.env['stock.warehouse'].search([('company_id', '=', self.other.id)], limit=1)
+        if not wh:
+            wh = self.env['stock.warehouse'].with_company(self.other).create(
+                dict(name='Other site', code='OSB', company_id=self.other.id))
+        route = dict(location_id=self.vendor.id, location_dest_id=wh.lot_stock_id.id)
+        picking = self.env['stock.picking'].with_company(self.other).create(
+            dict(route, picking_type_id=wh.in_type_id.id))
+        move = self.env['stock.move'].with_company(self.other).create(dict(
+            route, product_id=self.product.id, picking_id=picking.id,
+            product_uom_qty=4, uom_id=self.product.uom_id.id))
+        picking.action_confirm()
+        move.quantity = 4
+        move.picked = True
+        picking.button_validate()
+        plan = self.Plan.with_user(manager).with_context(allowed_company_ids=self.other.ids).create(
+            dict(picking_id=picking.id, reason='Check other site'))
+        self.assertEqual(plan.line_ids.candidate_qty, 4)
+        for denied in (plan.with_context(allowed_company_ids=self.env.company.ids),
+                       plan.with_user(self.manager).with_context(allowed_company_ids=self.env.company.ids)):
+            with self.assertRaises(AccessError):
+                denied.action_refresh()
+            self.assertFalse(denied.search([('id', '=', plan.id)]))
+        with self.assertRaises(AccessError):
+            self.plan(picking)
+
+    def test_55_copy_and_import(self):
+        plan = self.plan()
+        with self.assertRaises(AccessError):
+            plan.copy()
+        result = self.Plan.load(['picking_id/.id', 'reason', 'analysis_revision'],
+                                [[str(self.original.id), 'Import', '99']])
+        self.assertFalse(result['ids'])
+        self.assertTrue(result['messages'])
+
+    def test_56_refresh_delivery(self):
+        plan = self.plan()
+        pending = self.transfer(self.b, self.customer, 7, done=False)
+        pending.action_assign()
+        plan.action_refresh()
+        self.assertEqual(plan.line_ids.candidate_qty, 3)
+        pending.action_cancel()
+        self.downstream(2)
+        plan.action_refresh()
+        self.assertEqual((plan.line_ids.candidate_qty, plan.line_ids.review_qty), (8, 2))
+
+
