@@ -1,4 +1,4 @@
-from odoo import fields, models
+from odoo import api, fields, models
 from odoo.exceptions import AccessError, UserError
 
 
@@ -7,6 +7,17 @@ class Picking(models.Model):
 
     reversal_plan_ids = fields.One2many(
         'gt.transfer.reversal.plan', 'picking_id', groups='stock.group_stock_user')
+
+    reversal_plan_count = fields.Integer(
+        compute='_compute_reversal_plan_count', groups='stock.group_stock_user')
+
+    @api.depends('reversal_plan_ids')
+    @api.depends_context('uid', 'company')
+    def _compute_reversal_plan_count(self):
+        counts = dict(self.env['gt.transfer.reversal.plan']._read_group(
+            [('picking_id', 'in', self.ids)], ['picking_id'], ['__count']))
+        for picking in self:
+            picking.reversal_plan_count = counts.get(picking, 0)
 
     def _check_reversal(self):
         self.ensure_one()

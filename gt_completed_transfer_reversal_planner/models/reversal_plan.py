@@ -10,7 +10,30 @@ RESULTS = [('candidate', 'Candidate'), ('partial', 'Partial'), ('blocked', 'Bloc
            ('manual_review', 'Manual review'), ('no_action', 'No action')]
 
 
+class StockVisibility(models.AbstractModel):
+    _name = 'gt.reversal.visibility'
+    _description = 'Reversal Evidence Access'
+
+    @api.model
+    def _access_domain(self, operation):
+        domain = super()._access_domain(operation)
+        if self.env.su or domain.is_false():
+            return domain
+        # A historical quantity can derive from records no longer linked to
+        # the plan. Fail closed under narrower than standard stock visibility,
+        # including searches, exports, aggregates and direct record reads.
+        companies = self.env.companies.ids
+        for model in ('stock.picking', 'stock.move', 'stock.move.line',
+                      'stock.quant', 'stock.lot', 'stock.location'):
+            shared = model not in ('stock.picking', 'stock.move')
+            expected = fields.Domain('company_id', 'in', companies + ([False] if shared else []))
+            if self.env[model]._access_domain('read') != expected:
+                return fields.Domain.FALSE
+        return domain
+
+
 class Plan(models.Model):
+    _inherit = 'gt.reversal.visibility'
     _name = 'gt.transfer.reversal.plan'
     _description = 'Transfer Reversal Plan'
     _order = 'id desc'
@@ -118,6 +141,7 @@ class Plan(models.Model):
 
 class Snapshot(models.AbstractModel):
     _name = 'gt.reversal.snapshot'
+    _inherit = 'gt.reversal.visibility'
     _description = 'Generated Reversal Evidence'
     _check_company_auto = True
 
