@@ -10,6 +10,7 @@
     'price': 19.0,
     'currency': 'USD',
     'depends': ['stock'],
+    'images': ['static/description/banner.png'],
     'data': [
         'security/ir.access.csv',
         'views/reversal_plan_views.xml',
