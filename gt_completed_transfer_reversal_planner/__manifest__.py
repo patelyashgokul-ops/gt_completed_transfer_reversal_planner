@@ -1,0 +1,21 @@
+{
+    'name': 'Completed Transfer Reversal Planner',
+    'version': '20.0.1.0.0',
+    'summary': 'Review completed transfers and plan ordered returns without moving stock',
+    'category': 'Inventory',
+    'author': 'Golok Technology',
+    'support': 'patelyash.gokul@gmail.com',
+    'license': 'OPL-1',
+    'price': 19.0,
+    'currency': 'USD',
+    'depends': ['stock'],
+    'data': [
+        'security/reversal_security.xml',
+        'security/ir.model.access.csv',
+        'views/reversal_plan_views.xml',
+        'views/stock_picking_views.xml',
+        'views/reversal_menus.xml',
+    ],
+    'installable': True,
+    'application': False,
+}
