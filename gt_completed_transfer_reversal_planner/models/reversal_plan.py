@@ -147,6 +147,7 @@ class Line(models.Model):
     _rec_name = 'product_id'
 
     source_move_line_id = fields.Many2one('stock.move.line', check_company=True)
+    serial_location_id = fields.Many2one('stock.location', check_company=True)
     completed_qty = fields.Float(digits='Product Unit')
     previously_returned_qty = fields.Float(digits='Product Unit')
     pending_return_qty = fields.Float(digits='Product Unit')

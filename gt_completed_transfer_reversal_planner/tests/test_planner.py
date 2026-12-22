@@ -93,7 +93,9 @@ class TestPlanner(PlannerCase):
     def test_17_moved_serial(self):
         source = self.transfer(self.vendor, self.b, 1, lot=self.sn)
         self.transfer(self.b, self.c, 1, lot=self.sn)
-        self.assertEqual(self.plan(source).line_ids.review_qty, 1)
+        row = self.plan(source).line_ids
+        self.assertEqual(row.review_qty, 1)
+        self.assertEqual(row.serial_location_id.id, self.c.id)
 
     def test_18_unit(self):
         dozen = self.env.ref('uom.product_uom_dozen')
@@ -223,7 +225,8 @@ class TestPlanner(PlannerCase):
         def records():
             return {model: self.env[model].search_read([], ['write_date'], order='id')
                     for model in ('stock.picking', 'stock.move', 'stock.move.line',
-                                  'stock.valuation.layer', 'stock.valuation', 'account.move', 'account.move.line')
+                                  'product.value', 'stock.valuation.layer', 'stock.valuation',
+                                  'account.move', 'account.move.line')
                     if model in self.env}
         before = records()
         self.plan().action_refresh()
@@ -271,3 +274,33 @@ class TestPlanner(PlannerCase):
         plan.action_archive_plan()
         with self.assertRaises(UserError):
             plan.action_refresh()
+
+    def test_41_downstream_partial_return(self):
+        child = self.downstream(6, self.c)
+        self.returned(2, child)
+        row = self.plan().line_ids
+        self.assertEqual((row.candidate_qty, row.blocked_qty), (6, 4))
+
+    def test_42_limit(self):
+        from ..models.analysis import Analysis
+        self.downstream()
+        with patch.object(Analysis, 'MAX_DEPTH', 0):
+            plan = self.plan()
+        self.assertTrue(plan.has_manual_review)
+        self.assertIn('limit', plan.analysis_summary)
+
+    def test_43_backorder(self):
+        source = self.transfer(self.a, self.c, 10, done=False)
+        source.move_ids.quantity = 6
+        source.move_ids.picked = True
+        source.with_context(skip_backorder=True).button_validate()
+        self.assertEqual(source.state, 'done')
+        self.assertTrue(self.env['stock.picking'].search([('backorder_id', '=', source.id)]))
+        self.assertEqual(self.plan(source).line_ids.completed_qty, 6)
+
+    def test_44_three_legs(self):
+        child = self.downstream(5, self.c)
+        self.transfer(self.c, self.customer, 2, origins=child.move_ids)
+        steps = self.plan().step_ids
+        self.assertEqual(steps.mapped('proposed_qty'), [5, 3, 3, 2, 2, 2])
+        self.assertEqual([s.prerequisite_id.sequence for s in steps], [0, 0, 2, 0, 4, 5])

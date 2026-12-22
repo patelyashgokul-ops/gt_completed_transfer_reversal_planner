@@ -36,6 +36,7 @@ class Analysis:
         # so a record rule cannot silently turn a hidden dependency into a leaf.
         Move = self.env['stock.move']
         Move.flush_model(['move_dest_ids', 'origin_returned_move_id'])
+        self.env['stock.move.line'].flush_model(['move_id'])
         seen = set()
         frontier = roots
         for depth in range(self.MAX_DEPTH + 1):
@@ -50,12 +51,13 @@ class Analysis:
             self.env.cr.execute("""
                 SELECT (SELECT count(*) FROM stock_move_move_rel WHERE move_orig_id IN %s),
                        (SELECT count(*) FROM stock_move WHERE origin_returned_move_id IN %s),
-                       (SELECT count(*) FROM stock_move_move_rel WHERE move_dest_id IN %s)
-            """, [tuple(frontier.ids)] * 3)
+                       (SELECT count(*) FROM stock_move_move_rel WHERE move_dest_id IN %s),
+                       (SELECT count(*) FROM stock_move_line WHERE move_id IN %s)
+            """, [tuple(frontier.ids)] * 4)
             counts = self.env.cr.fetchone()
             if max(counts) > self.MAX_NODES * 2 or counts != tuple(
                     sum(len(m[f]) for m in frontier)
-                    for f in ('move_dest_ids', 'returned_move_ids', 'move_orig_ids')):
+                    for f in ('move_dest_ids', 'returned_move_ids', 'move_orig_ids', 'move_line_ids')):
                 raise Uncertain("Incomplete movement links or traversal limit reached.")
             children = frontier.move_dest_ids | frontier.returned_move_ids
             children.check_access('read')
@@ -119,6 +121,14 @@ class Analysis:
                 raise Uncertain("Missing lot or serial.")
             if self.product.tracking == 'serial' and (qty != 1 or self.serials[self.lot.id] != 1):
                 raise Uncertain("Duplicate or non-unit serial.")
+            if self.product.tracking == 'serial':
+                positions = self.env['stock.quant'].search([
+                    ('company_id', '=', self.company.id), ('lot_id', '=', self.lot.id),
+                    ('product_id', '=', self.product.id), ('location_id.usage', '=', 'internal'),
+                    ('quantity', '>', 0)], limit=2)
+                if len(positions) > 1 or (positions and positions.quantity != 1):
+                    raise Uncertain("Conflicting serial positions. Verify physical custody.")
+                self.row['serial_location_id'] = positions.location_id.id
             if self.keys[self._key(line)] > 1 and (line.move_id.move_dest_ids or line.move_id.returned_move_ids):
                 raise Uncertain("Several source lines share movement links. Verify attribution.")
             self._walk(line, qty, [])
@@ -126,8 +136,9 @@ class Analysis:
             self.budget = saved
             del self.steps[start:]
             reason = str(exc) if isinstance(exc, Uncertain) else 'Incomplete analysis. Verify stock access.'
-            self.row.update(candidate_qty=0, blocked_qty=0, review_qty=self.row['remaining_return_qty'])
-            self._propose(line, self.row['review_qty'], 'manual_review', reason, [])
+            self.notes.clear()
+            self.row.update(candidate_qty=0, blocked_qty=0, review_qty=0)
+            self._propose(line, self.row['remaining_return_qty'], 'manual_review', reason, [])
         self.row.update(analysis_status=self.status([self.row]),
                         related_move_ids=[Command.set(sorted(self.related))],
                         possible_move_ids=[Command.set(sorted(self.possible))],
@@ -245,8 +256,6 @@ class Analysis:
                 if not amount:
                     continue
                 local = self.unit.round(local - amount)
-                if local < 0:
-                    raise Uncertain("Linked quantities exceed the remaining stock.")
                 if child.state == 'done':
                     branches.append((detail, amount))
                     if not path:
@@ -265,6 +274,8 @@ class Analysis:
                 self._propose(line, committed, 'blocked', 'Wait for pending downstream return.', path)
         branch_steps = self.steps[offset:]
         del self.steps[offset:]
+        if local < 0:
+            raise Uncertain("Linked quantities exceed the remaining stock.")
         uncertain = min(local, possible)
         eligible = self.unit.round(local - uncertain)
         free = min(eligible, self.budget[key])
