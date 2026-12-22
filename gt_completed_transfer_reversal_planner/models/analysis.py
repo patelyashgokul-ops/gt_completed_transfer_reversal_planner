@@ -150,7 +150,9 @@ class Analysis:
                 raise Uncertain("Several source lines share movement links. Verify attribution.")
             self._walk(line, qty, [])
         except (AccessError, Uncertain) as exc:
-            self.budget = saved
+            # A failed branch may have populated new snapshots. Restore
+            # their full balances too, so later origins can safely use them.
+            self.budget = {key: saved.get(key, values[0]) for key, values in self.snapshots.items()}
             del self.steps[start:]
             reason = str(exc) if isinstance(exc, Uncertain) else 'Incomplete analysis. Verify stock access.'
             self.notes.clear()
@@ -214,23 +216,22 @@ class Analysis:
 
     def _evidence(self, line, excluded):
         # Include same-second events, since stock timestamps may lack microseconds.
-        domain = [('company_id', '=', self.company.id), ('product_id', '=', self.product.id),
-                  ('location_id', '=', line.location_dest_id.id), ('lot_id', '=', self.lot.id),
-                  ('owner_id', '=', line.owner_id.id), ('move_id', 'not in', sorted(excluded)),
-                  ('state', '=', 'done'), ('date', '>=', line.date)]
-        cache_key = tuple((field, op, tuple(value) if isinstance(value, list) else value)
-                          for field, op, value in domain)
-        if cache_key in self.evidence:
-            ids, amount = self.evidence[cache_key]
-            self.possible.update(ids)
-            return amount
-        evidence = self.env['stock.move.line'].search(domain, order='id', limit=self.MAX_NODES + 1)
-        if len(evidence) > self.MAX_NODES:
-            raise Uncertain("Possible movement evidence exceeds the analysis limit.")
-        self.possible.update(evidence.move_id.ids)
-        amount = sum(self._qty(d) for d in evidence)
-        self.evidence[cache_key] = evidence.move_id.ids, amount
-        return amount
+        key = (self.product.id, line.location_dest_id.id, self.lot.id, line.owner_id.id, line.date)
+        if key not in self.evidence:
+            domain = [('company_id', '=', self.company.id), ('product_id', '=', self.product.id),
+                      ('location_id', '=', line.location_dest_id.id), ('lot_id', '=', self.lot.id),
+                      ('owner_id', '=', line.owner_id.id), ('state', '=', 'done'), ('date', '>=', line.date)]
+            evidence = self.env['stock.move.line'].search(domain, order='id', limit=self.MAX_NODES + 1)
+            if len(evidence) > self.MAX_NODES:
+                raise Uncertain("Possible movement evidence exceeds the analysis limit.")
+            amounts = Counter()
+            for detail in evidence:
+                amounts[detail.move_id.id] += self._qty(detail)
+            self.evidence[key] = amounts
+        amounts = self.evidence[key]
+        possible = amounts.keys() - excluded
+        self.possible.update(possible)
+        return sum(amounts[move_id] for move_id in sorted(possible))
 
     def _net_return(self, move, parent, depth=1):
         """Only explicit return edges alternate direction. Never net pending exchanges."""
@@ -319,9 +320,6 @@ class Analysis:
                         self.row['linked_downstream_qty'] += amount
                 else:
                     self._propose(line, amount, 'blocked', 'Resolve pending downstream transfer.', path)
-        possible = self._evidence(line, set(links.ids) | self.visited)
-        if possible:
-            self.notes.append("Possible independent movement. Attribution is unconfirmed.")
         # Reconcile completed child returns before allocating the local balance.
         offset = len(self.steps)
         for detail, amount in branches:
@@ -333,6 +331,9 @@ class Analysis:
         del self.steps[offset:]
         if local < 0:
             raise Uncertain("Linked quantities exceed the remaining stock.")
+        possible = self._evidence(line, set(links.ids) | self.visited) if local else 0
+        if possible:
+            self.notes.append("Possible independent movement. Attribution is unconfirmed.")
         uncertain = min(local, possible)
         eligible = self.unit.round(local - uncertain)
         free = min(eligible, self.budget[key])
