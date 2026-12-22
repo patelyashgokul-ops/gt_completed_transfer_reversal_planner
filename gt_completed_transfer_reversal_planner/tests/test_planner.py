@@ -101,3 +101,173 @@ class TestPlanner(PlannerCase):
         source = self.transfer(self.vendor, self.c, 1.25, unit=dozen)
         self.assertEqual(self.plan(source).line_ids.candidate_qty, 15)
 
+
+    def test_19_branch(self):
+        self.downstream(2)
+        self.downstream(3, self.c)
+        row = self.plan().line_ids
+        self.assertEqual((row.candidate_qty, row.review_qty, row.blocked_qty), (5, 2, 3))
+
+    def test_20_merge(self):
+        other = self.transfer(self.a, self.b, 5)
+        self.transfer(self.b, self.customer, 4, origins=self.original.move_ids | other.move_ids)
+        self.assertIn('Merged', self.plan().line_ids.explanation)
+
+    def test_21_double_link(self):
+        ret = self.returned(2)
+        self.assertIn(ret.move_ids, self.original.move_ids.move_dest_ids)
+        self.assertEqual(self.plan().line_ids.previously_returned_qty, 2)
+
+    def test_22_cycle(self):
+        child = self.downstream(2, self.c)
+        child.move_ids.move_dest_ids = [Command.link(self.original.move_ids.id)]
+        self.assertIn('Cycle', self.plan().line_ids.explanation)
+
+    def test_23_possible(self):
+        sale = self.transfer(self.b, self.customer, 2)
+        row = self.plan().line_ids
+        self.assertFalse(row.related_move_ids)
+        self.assertEqual(row.possible_move_ids.ids, sale.move_ids.ids)
+        self.assertEqual((row.candidate_qty, row.review_qty, row.linked_downstream_qty), (8, 2, 0))
+
+    def test_24_pending_link(self):
+        self.downstream(done=False)
+        self.assertEqual(self.plan().line_ids.blocked_qty, 2)
+
+    def test_25_production(self):
+        production = self.env['stock.location'].search([('usage', '=', 'production'),
+            ('company_id', '=', self.env.company.id)], limit=1)
+        self.assertTrue(production)
+        self.downstream(2, production)
+        self.assertEqual(self.plan().analysis_status, 'manual_review')
+
+    def test_26_refresh_return(self):
+        plan = self.plan()
+        self.returned(2)
+        plan.action_refresh()
+        self.assertEqual((plan.analysis_revision, plan.line_ids.candidate_qty), (2, 8))
+
+    def test_27_refresh_reserved(self):
+        plan = self.plan()
+        self.transfer(self.b, self.customer, 3, done=False).action_assign()
+        plan.action_refresh()
+        self.assertEqual(plan.line_ids.candidate_qty, 7)
+
+    def test_28_reason(self):
+        with self.assertRaises(ValidationError):
+            self.Plan.create(dict(picking_id=self.original.id, reason='  '))
+
+    def test_29_user(self):
+        plan = self.plan().with_user(self.reader)
+        self.assertEqual(plan.line_ids.candidate_qty, 10)
+        with self.assertRaises(AccessError):
+            plan.action_refresh()
+        with self.assertRaises(AccessError):
+            plan.create(dict(picking_id=self.original.id, reason='Create'))
+        with self.assertRaises(AccessError):
+            self.original.with_user(self.reader).action_plan_reversal()
+
+    def test_30_tamper(self):
+        plan = self.plan()
+        for obj, vals in [(plan, {'analysis_revision': 4}), (plan.line_ids, {'candidate_qty': 99}),
+                          (plan.step_ids, {'proposed_qty': 99})]:
+            with self.assertRaises(AccessError):
+                obj.with_context(internal=True).write(vals)
+            with self.assertRaises(AccessError):
+                obj.unlink()
+        with self.assertRaises(AccessError):
+            self.Plan.create(dict(picking_id=self.original.id, reason='Test', step_ids=[]))
+
+    def test_31_company(self):
+        plan = self.plan()
+        stranger = self.manager.copy(dict(login='other.manager', company_ids=[Command.set(self.other.ids)],
+                                          company_id=self.other.id))
+        for obj in (plan, plan.line_ids, plan.step_ids):
+            isolated = obj.with_user(stranger).with_context(allowed_company_ids=self.other.ids)
+            self.assertFalse(isolated.search([('id', '=', obj.id)]))
+            with self.assertRaises(AccessError):
+                isolated.read(['company_id'])
+
+    def test_32_injection(self):
+        with self.assertRaises(AccessError):
+            self.Plan.create(dict(company_id=self.other.id, picking_id=self.original.id, reason='Test'))
+        plan = self.Plan.with_context(default_company_id=self.other.id, default_analysis_revision=10).create(
+            dict(picking_id=self.original.id, reason='Test'))
+        self.assertEqual((plan.company_id.id, plan.analysis_revision), (self.env.company.id, 1))
+
+    def test_33_child(self):
+        plan = self.plan()
+        for child in (plan.step_ids, plan.line_ids):
+            with self.assertRaises(AccessError):
+                child.with_context(internal=True).create(dict(plan_id=plan.id))
+
+
+    def test_34_history(self):
+        source = self.original
+        before = source.read(['state', 'move_ids', 'date_done', 'write_date'])
+        lines = source.move_line_ids.read(['quantity', 'write_date'])
+        self.plan().action_refresh()
+        self.assertEqual(source.read(['state', 'move_ids', 'date_done', 'write_date']), before)
+        self.assertEqual(source.move_line_ids.read(['quantity', 'write_date']), lines)
+
+    def test_35_quant(self):
+        self.transfer(self.b, self.customer, 2, done=False).action_assign()
+        def balances():
+            return self.env['stock.quant'].search_read([('product_id', '=', self.product.id)],
+                ['quantity', 'reserved_quantity', 'write_date'], order='id')
+        before = balances()
+        self.plan().action_refresh()
+        self.assertEqual(before, balances())
+
+    def test_36_no_documents(self):
+        def records():
+            return {model: self.env[model].search_read([], ['write_date'], order='id')
+                    for model in ('stock.picking', 'stock.move', 'stock.move.line',
+                                  'stock.valuation.layer', 'stock.valuation', 'account.move', 'account.move.line')
+                    if model in self.env}
+        before = records()
+        self.plan().action_refresh()
+        self.assertEqual(before, records())
+
+    def test_37_order(self):
+        self.downstream()
+        plan = self.plan()
+        def sequence():
+            return [(s.sequence, s.source_move_id.id, s.proposed_qty, s.prerequisite_id.sequence)
+                    for s in plan.step_ids]
+        first = sequence()
+        plan.action_refresh()
+        self.assertEqual(first, sequence())
+        self.assertEqual([s[0] for s in first], [1, 2, 3])
+
+    def test_38_rollback(self):
+        plan = self.plan()
+        before = plan.line_ids.ids, plan.step_ids.ids
+        with patch.object(type(plan.step_ids), '_generate', side_effect=UserError('Interrupted')):
+            with self.assertRaises(UserError):
+                plan.action_refresh()
+        self.assertEqual((plan.line_ids.ids, plan.step_ids.ids), before)
+        self.assertEqual(plan.analysis_revision, 1)
+
+    def test_39_contention(self):
+        plan = self.plan()
+        with patch.object(type(plan), 'try_lock_for_update', return_value=self.Plan.browse()):
+            with self.assertRaisesRegex(UserError, 'busy'):
+                plan.action_refresh()
+        self.assertEqual(plan.analysis_revision, 1)
+
+    def test_40_views(self):
+        source = self.original.with_user(self.manager)
+        action = source.action_plan_reversal()
+        form = Form(self.Plan.with_context(**action['context']))
+        form.reason = 'Review'
+        plan = form.save()
+        self.assertEqual(Form(plan.with_user(self.reader)).picking_id.id, source.id)
+        history = source.with_user(self.reader).action_reversal_history()
+        self.assertIn(plan.id, self.Plan.search(history['domain']).ids)
+        self.assertIn('action_plan_reversal', source.get_view(view_type='form')['arch'])
+        for kind in ('search', 'list'):
+            self.assertTrue(self.Plan.get_view(view_type=kind)['arch'])
+        plan.action_archive_plan()
+        with self.assertRaises(UserError):
+            plan.action_refresh()
