@@ -28,7 +28,7 @@ class StockVisibility(models.AbstractModel):
             shared = model not in ('stock.picking', 'stock.move')
             expected = fields.Domain('company_id', 'in', companies + ([False] if shared else []))
             if self.env[model]._access_domain('read') != expected:
-                return fields.Domain.FALSE
+                return domain & fields.Domain('id', '=', 0)
         company = (fields.Domain('company_id', 'parent_of', companies)
                    | fields.Domain('company_id', '=', False))
         expected = {
@@ -38,7 +38,7 @@ class StockVisibility(models.AbstractModel):
             'uom.uom': fields.Domain.TRUE,
         }
         if any(self.env[name]._access_domain('read') != rule for name, rule in expected.items()):
-            return fields.Domain.FALSE
+            return domain & fields.Domain('id', '=', 0)
         return domain
 
 
@@ -141,6 +141,8 @@ class Plan(models.Model):
                      prerequisite_id=created[parent] if parent else False)
                 for seq, parent, step in batch])
             created.update((item[0], record.id) for item, record in zip(batch, records))
+        # Re-read in sequence order after creating by prerequisite depth.
+        self.invalidate_recordset(['step_ids'])
         super().write(dict(
             name=f'{self.picking_id.name} / #{self.id}', state='analyzed',
             analyzed_at=fields.Datetime.now(), analysis_revision=self.analysis_revision + 1,
@@ -241,3 +243,4 @@ class Step(models.Model):
     step_status = fields.Selection([('candidate', 'Candidate'), ('conditional', 'Conditional'),
                                     ('blocked', 'Blocked'), ('manual_review', 'Manual review')])
     instruction = fields.Text()
+
