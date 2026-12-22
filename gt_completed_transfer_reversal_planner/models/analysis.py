@@ -79,6 +79,8 @@ class Analysis:
         if len(moves) > self.MAX_NODES or len(moves.move_line_ids) > self.MAX_NODES * 2:
             raise UserError(self.env._("Incomplete analysis. Too many original movements or details."))
         origins = moves.move_line_ids.filtered(lambda line: line.quantity > 0).sorted('id')
+        if any(line.quantity < 0 for line in moves.move_line_ids):
+            raise UserError(self.env._("Negative completed details require manual reconciliation."))
         if not origins:
             raise UserError(self.env._("No completed quantities to analyze."))
         warning = ''
@@ -130,6 +132,8 @@ class Analysis:
         try:
             if warning:
                 raise Uncertain(warning)
+            if not qty:
+                raise Uncertain("Zero quantity after conversion. Check product precision.")
             if self.product.tracking and not self.lot:
                 raise Uncertain("Missing lot or serial.")
             if self.product.tracking == 'serial' and (qty != 1 or self.serials[self.lot.id] != 1):
@@ -181,6 +185,8 @@ class Analysis:
         details = move.move_line_ids
         if move.state != 'done':
             demand = move.uom_id._compute_quantity(move.product_uom_qty, self.unit)
+            if returning and move.location_dest_id != line.location_id:
+                raise Uncertain("Pending return destination differs from the original.")
             assigned = sum(self._qty(d) for d in details)
             if not max(demand, assigned):
                 raise Uncertain("Pending movement has no confirmed quantity.")
@@ -257,7 +263,7 @@ class Analysis:
         src, dest = line.location_id, line.location_dest_id
         if any(loc.usage == 'internal' and loc.company_id != self.company for loc in (src, dest)):
             raise Uncertain("Verify ownership of shared or intercompany locations.")
-        if (not self.product.is_storable or line.owner_id or line.package_id or line.result_package_id
+        if (move.is_scrap or not self.product.is_storable or line.owner_id or line.package_id or line.result_package_id
                 or not move.picking_id or src == dest or (src.usage, dest.usage) not in
                 {('supplier', 'internal'), ('internal', 'internal'), ('internal', 'customer')}):
             raise Uncertain("Check unsupported route, scrap, production, package, ownership or product type.")

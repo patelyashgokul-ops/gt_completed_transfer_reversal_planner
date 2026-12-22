@@ -444,3 +444,37 @@ class TestPlanner(PlannerCase):
         self.assertEqual((plan.line_ids.candidate_qty, plan.line_ids.review_qty), (8, 2))
 
 
+
+    def test_57_owner_package(self):
+        owner = self.env['res.partner'].create({'name': 'Inventory owner'})
+        package = self.env['stock.package'].create({})
+        for field, value in [('owner_id', owner.id), ('result_package_id', package.id)]:
+            source = self.transfer(self.vendor, self.c, 3, done=False)
+            move = source.move_ids
+            move.quantity = 3
+            move.move_line_ids.write({field: value})
+            move.picked = True
+            source.button_validate()
+            self.assertEqual(source.state, 'done')
+            self.assertEqual(self.plan(source).line_ids.review_qty, 3)
+
+    def test_58_scrap(self):
+        location = self.env['stock.location'].search([
+            ('usage', '=', 'inventory'), ('company_id', '=', self.env.company.id)], limit=1)
+        self.assertTrue(location)
+        move = self.env['stock.move'].create(dict(
+            product_id=self.product.id, uom_id=self.product.uom_id.id, product_uom_qty=2,
+            location_id=self.b.id, location_dest_id=location.id, is_scrap=True))
+        move._action_confirm()
+        move.quantity = 2
+        move.picked = True
+        move._action_done()
+        self.assertEqual(self.plan().line_ids.review_qty, 2)
+
+    def test_59_count(self):
+        picking = self.original.with_user(self.manager)
+        self.assertEqual(picking.reversal_plan_count, 0)
+        self.plan()
+        self.assertEqual(picking.reversal_plan_count, 1)
+
+

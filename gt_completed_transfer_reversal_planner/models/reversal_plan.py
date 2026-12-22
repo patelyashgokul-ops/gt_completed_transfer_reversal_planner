@@ -29,6 +29,16 @@ class StockVisibility(models.AbstractModel):
             expected = fields.Domain('company_id', 'in', companies + ([False] if shared else []))
             if self.env[model]._access_domain('read') != expected:
                 return fields.Domain.FALSE
+        company = (fields.Domain('company_id', 'parent_of', companies)
+                   | fields.Domain('company_id', '=', False))
+        expected = {
+            'product.template': company,
+            'product.product': fields.Domain('product_tmpl_id', 'any', company),
+            'res.partner': fields.Domain('partner_share', '=', False) | company,
+            'uom.uom': fields.Domain.TRUE,
+        }
+        if any(self.env[name]._access_domain('read') != rule for name, rule in expected.items()):
+            return fields.Domain.FALSE
         return domain
 
 
