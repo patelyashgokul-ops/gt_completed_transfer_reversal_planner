@@ -358,8 +358,10 @@ class TestPlanner(PlannerCase):
         self.assertEqual(steps[1].destination_location_id.id, self.b.id)
 
     def test_52_revocation(self):
+        self.manager.group_ids = [Command.link(self.env.ref('base.group_allow_export').id)]
         plan = self.plan()
         records = (plan, plan.line_ids, plan.step_ids)
+        self.assertTrue(plan.export_data(['display_name'])['datas'])
         self.env['ir.access'].create(dict(
             name='Restricted warehouse', model_id=self.env['ir.model']._get_id('stock.move'),
             operation='r', domain=str([('id', '!=', self.original.move_ids.id)])))
@@ -476,5 +478,6 @@ class TestPlanner(PlannerCase):
         self.assertEqual(picking.reversal_plan_count, 0)
         self.plan()
         self.assertEqual(picking.reversal_plan_count, 1)
+
 
 
